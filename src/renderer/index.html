@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Spotify Floating Lyrics</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main id="overlay" class="mode-context">
+      <section class="glass">
+        <p id="status" class="status">Sign in from tray menu to start lyrics overlay.</p>
+        <div id="setupCard" class="setup-card hidden">
+          <p class="setup-title">Spotify setup (one-time)</p>
+          <p class="setup-text">Paste your Spotify Client ID, then use tray -> Sign In to Spotify.</p>
+          <div class="setup-row">
+            <input id="clientIdInput" class="setup-input" type="text" placeholder="Spotify Client ID" />
+            <button id="saveClientIdBtn" class="setup-btn" type="button">Save</button>
+          </div>
+          <button id="dashboardBtn" class="setup-link" type="button">Open Spotify Dashboard</button>
+        </div>
+        <div id="focusLine" class="line focus"></div>
+        <div id="contextLines" class="context-wrap">
+          <p id="prevLine" class="line prev"></p>
+          <p id="currentLine" class="line current"></p>
+          <p id="nextLine" class="line next"></p>
+        </div>
+      </section>
+    </main>
+    <script src="./renderer.js"></script>
+  </body>
+</html>

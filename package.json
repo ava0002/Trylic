@@ -1,0 +1,42 @@
+{
+  "name": "spotify-floating-lyrics-overlay",
+  "version": "1.0.0",
+  "description": "Transparent floating Spotify lyrics overlay for Windows",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "dist:portable": "electron-builder --win portable",
+    "package:win": "electron-packager . Spotify-Floating-Lyrics --platform=win32 --arch=x64 --out=release --overwrite"
+  },
+  "dependencies": {
+    "electron-store": "^10.1.0",
+    "open": "^10.1.2"
+  },
+  "devDependencies": {
+    "electron": "^37.2.0",
+    "electron-builder": "^26.0.12",
+    "electron-packager": "^17.1.2"
+  },
+  "build": {
+    "appId": "com.jayas.spotifyfloatinglyrics",
+    "productName": "Spotify Floating Lyrics",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "artifactName": "Spotify-Floating-Lyrics-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

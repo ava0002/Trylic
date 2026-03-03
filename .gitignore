@@ -1,0 +1,14 @@
+# Node
+node_modules/
+release/
+dist/
+
+# Logs
+npm-debug.log*
+
+# Electron store cache
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
