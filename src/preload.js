@@ -1,6 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('overlayApi', {
+  syncLine: (id, cue) => ipcRenderer.send('overlay:sync-line', id, cue),
+  gearHover: hovered => ipcRenderer.send('overlay:gear-hover', hovered),
+  openSettings: () => ipcRenderer.invoke('overlay:settings'),
+  control: action => ipcRenderer.invoke('music:control', action),
   onStateUpdate: (handler) => {
     const wrapped = (_, payload) => handler(payload);
     ipcRenderer.on('state:update', wrapped);
@@ -10,6 +14,4 @@ contextBridge.exposeInMainWorld('overlayApi', {
   updateZoom: (delta) => ipcRenderer.invoke('overlay:update-zoom', delta),
   toggleClickThrough: () => ipcRenderer.invoke('overlay:toggle-click-through'),
   hideOverlay: () => ipcRenderer.invoke('overlay:hide-window'),
-  setClientId: (clientId) => ipcRenderer.invoke('overlay:set-client-id', clientId),
-  openSpotifyDashboard: () => ipcRenderer.invoke('overlay:open-spotify-dashboard'),
 });

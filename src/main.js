@@ -1,100 +1,149 @@
-﻿const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, globalShortcut } = require('electron');
+const { app, screen, BrowserWindow, Menu, Tray, ipcMain, nativeImage, globalShortcut } = require('electron');
+const media = require('./media');
 const path = require('path');
-const http = require('http');
-const crypto = require('crypto');
 const Store = require('electron-store').default;
-const openExternal = require('open').default;
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
 
+const iconPath = path.join(__dirname, 'wave.ico');
+
+function revealOverlay() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  keepVisible = true;
+  hiddenByPause = false;
+  mainWindow.showInactive();
+}
+app.on('second-instance', revealOverlay);
+
+const DEFAULT_ADVANCE = 1850;
 const store = new Store({
+  name: 'trylic-data',
   defaults: {
+    provider: 'apple',
     mode: 'context',
     opacity: 0.82,
     zoom: 1,
     theme: 'sleek',
     clickThrough: false,
-    autoHideWhenPaused: true,
-    lyricOffsetMs: 0,
-    spotifyClientId: '',
-    spotifyAuth: null,
+    autoHideWhenPaused: false,
+    lyricOffsetMs: DEFAULT_ADVANCE,
     windowBounds: { width: 560, height: 220, x: 80, y: 80 },
   },
 });
 
-const SCOPES = ['user-read-currently-playing', 'user-read-playback-state'];
-const REDIRECT_URI = 'http://127.0.0.1:9753/callback';
-const EMBEDDED_SPOTIFY_CLIENT_ID = '';
+const MUSIC_SYMBOL = '🎵';
+const MIN_INSTRUMENTAL_GAP_MS = 5200;
+const MIN_BOUNDARY_BUFFER_MS = 1100;
 
 let mainWindow;
 let tray;
-let authServer;
-let codeVerifier;
-let spotifyToken = {
-  accessToken: null,
-  refreshToken: null,
-  expiresAt: 0,
-};
-
+let settingsPanel;
+let settingsActions = [];
 let playbackTimer;
+let generation = 0;
+let keepVisible = false;
+let warningUntil = 0;
+
+function selectProvider(provider, launch = false) {
+  if (!['apple', 'spotify'].includes(provider)) return;
+  store.set('provider', provider);
+  generation++;
+  clearInterval(playbackTimer);
+  resetLyrics();
+  hiddenByPause = false;
+  keepVisible = true;
+  warningUntil = 0;
+  mainWindow.showInactive();
+  pushUiState({ current: null, status: 'Connecting…', playing: false });
+  rebuildTrayMenu();
+  if (launch) {
+    if (provider === 'apple') {
+      const explorer = path.join(process.env.SystemRoot, 'explorer.exe');
+      require('node:child_process').spawn(explorer, ['shell:AppsFolder\\AppleInc.AppleMusicWin_nzyj5cx40ttqa!App'], { windowsHide: true })
+        .on('error', () => pushStatus('Open Apple Music from Start.'));
+    } else {
+      require('electron').shell.openExternal('spotify:').catch(() => pushStatus('Open Spotify from Start.'));
+    }
+  }
+  startPlaybackPolling();
+}
+
+async function control(action) {
+  const version = generation;
+  try {
+    const result = await media.request(store.get('provider'), action);
+    if (!result.ok) throw new Error();
+  } catch {
+    if (version !== generation) return;
+    warningUntil = Date.now() + 3000;
+    pushStatus('Start playback in the selected Windows app to use controls.');
+  }
+}
+
 let currentTrackId = null;
-let lyricCache = new Map();
-let currentLyrics = [];
+const { stabilize } = require('./clock');
+const { lookup } = require('./lyrics');
+let lyricRequest;
+let lyricResult = {};
+let retryAt = Infinity;
+let retries = 0;
+
+let clockSample;
+let lineTimer;
+function stopClock() {
+  clearTimeout(lineTimer);
+  clockSample = null;
+}
+function resetLyrics() {
+  stopClock();
+  lyricRequest?.abort();
+  currentTrackId = null;
+  lyricResult = {};
+  retryAt = Infinity;
+  retries = 0;
+}
+
+async function loadLyrics(track) {
+  lyricRequest?.abort();
+  lyricRequest = new AbortController();
+  const {signal} = lyricRequest;
+  retryAt = Infinity;
+  if (!lyricResult.text) lyricResult = {kind:'loading'};
+  let result;
+  try {
+    result = await lookup(track, signal);
+  } catch {
+    result = {kind:'offline', retry:true};
+  }
+  if (signal.aborted || !result) return;
+  lyricRequest.abort();
+  if (!lyricResult.text || result.lines || result.text) lyricResult = result;
+  renderClock();
+  if (result.retry && retries < 3) retryAt = Date.now() + [8000, 20000, 60000][retries++];
+}
+
+function lyricStatus(track) {
+  const label = track.name + ' — ' + track.artists.map(a => a.name).join(', ');
+  switch (lyricResult.kind) {
+    case 'synced': return label;
+    case 'plain': return 'Unsynced · Scroll for lyrics · ' + label;
+    case 'offline': return (retryAt < Infinity ? 'Lyrics unavailable · Retrying · ' : 'Lyrics service unavailable · ') + label;
+    case 'missing': return 'No matching lyrics · ' + label;
+    case 'instrumental': return 'Instrumental · ' + label;
+    default: return 'Finding lyrics… ' + label;
+  }
+}
+
 let hiddenByPause = false;
 
-function saveSpotifyAuth() {
-  if (!spotifyToken?.accessToken) return;
-  store.set('spotifyAuth', {
-    accessToken: spotifyToken.accessToken,
-    refreshToken: spotifyToken.refreshToken,
-    expiresAt: spotifyToken.expiresAt,
-  });
-}
-
-function clearSpotifyAuth() {
-  spotifyToken = {
-    accessToken: null,
-    refreshToken: null,
-    expiresAt: 0,
-  };
-  store.set('spotifyAuth', null);
-}
-
-function restoreSpotifyAuth() {
-  const saved = store.get('spotifyAuth');
-  if (!saved || !saved.accessToken) return false;
-  spotifyToken = {
-    accessToken: saved.accessToken,
-    refreshToken: saved.refreshToken || null,
-    expiresAt: Number(saved.expiresAt) || 0,
-  };
-  return true;
-}
-
-function getSpotifyClientId() {
-  const fromEnv = (process.env.SPOTIFY_CLIENT_ID || '').trim();
-  if (fromEnv) {
-    if (store.get('spotifyClientId') !== fromEnv) {
-      store.set('spotifyClientId', fromEnv);
-    }
-    return fromEnv;
-  }
-  if (EMBEDDED_SPOTIFY_CLIENT_ID.trim()) {
-    return EMBEDDED_SPOTIFY_CLIENT_ID.trim();
-  }
-  return (store.get('spotifyClientId') || '').trim();
-}
-
-function hasSpotifyClientId() {
-  return Boolean(getSpotifyClientId());
-}
-
-function setSpotifyClientId(clientId) {
-  const clean = String(clientId || '').trim();
-  store.set('spotifyClientId', clean);
-  return clean;
-}
-
 function createWindow() {
-  const bounds = store.get('windowBounds');
+  const saved = store.get('windowBounds');
+  const zoom = store.get('zoom');
+  const base = store.get('unscaledSize') || {width: saved.width, height: saved.height};
+  const bounds = scaledBounds(saved, base, zoom);
+  store.set({windowBounds: bounds, unscaledSize: base});
   mainWindow = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
@@ -104,15 +153,21 @@ function createWindow() {
     frame: false,
     alwaysOnTop: true,
     skipTaskbar: true,
+    show: false,
+    icon: iconPath,
     resizable: true,
     movable: true,
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
+      zoomFactor: zoom,
     },
   });
 
   mainWindow.setAlwaysOnTop(true, 'screen-saver');
+  mainWindow.once('ready-to-show', () => {
+    if (!hiddenByPause) mainWindow.showInactive();
+  });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   mainWindow.on('close', (event) => {
@@ -122,9 +177,15 @@ function createWindow() {
     }
   });
 
+
   mainWindow.on('moved', persistWindowBounds);
+  mainWindow.on('will-resize', (_, bounds) => {
+    const factor = store.get('zoom');
+    store.set('unscaledSize', {width: bounds.width / factor, height: bounds.height / factor});
+  });
   mainWindow.on('resized', persistWindowBounds);
   mainWindow.webContents.on('did-finish-load', () => {
+    mainWindow.webContents.setZoomFactor(store.get('zoom'));
     applyClickThrough(store.get('clickThrough'));
     pushUiState();
   });
@@ -137,11 +198,9 @@ function persistWindowBounds() {
 }
 
 function createTray() {
-  const image = nativeImage.createFromDataURL(
-    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAQAAAC1+jfqAAAAkElEQVR4AWP4//8/AzWABYjEqv///x8YGFj4z0A4jMTAwPBvMDCwQRAJxAiJyf8fCjQwMDD8Y2BgYGA4J2f/f4YGRhYWVjYGJgYHhP+Q8jAwMDw3+Q8jGQGJgYmBj+M9D+Q0iGQYGBiYGL4z0B4j8jAwMDA8F8wMDCkAK0A5YgaGhoAAB7mGfjjx9xHAAAAAElFTkSuQmCC'
-  );
-  tray = new Tray(image);
-  tray.setToolTip('Spotify Floating Lyrics');
+  tray = new Tray(nativeImage.createFromPath(iconPath));
+  tray.on('click', revealOverlay);
+  tray.setToolTip('Trylic');
   rebuildTrayMenu();
 }
 
@@ -154,17 +213,31 @@ function rebuildTrayMenu() {
   const autoHideWhenPaused = store.get('autoHideWhenPaused');
   const lyricOffsetMs = store.get('lyricOffsetMs');
 
-  const menu = Menu.buildFromTemplate([
+  const items = [
     {
       label: 'Show Overlay',
-      click: () => {
-        mainWindow.show();
-        mainWindow.focus();
-      },
+      click: revealOverlay,
     },
     {
-      label: 'Sign In to Spotify',
-      click: () => beginSpotifyLogin(),
+      label: 'Open Spotify',
+      click: () => selectProvider('spotify', true),
+    },
+    {
+      label: 'Open Apple Music',
+      click: () => selectProvider('apple', true),
+    },
+    {
+      label: 'Music Source',
+      submenu: ['spotify', 'apple'].map(id => ({
+        label: id === 'apple' ? 'Apple Music' : 'Spotify',
+        type: 'radio', checked: store.get('provider') === id,
+        click: () => selectProvider(id),
+      })),
+    },
+    ...['previous', 'toggle', 'next'].map((action, i) => ({
+      label: ['Previous', 'Play / Pause', 'Next'][i], click: () => control(action),
+    })),
+    { type: 'separator',
     },
     {
       label: 'Lyrics Mode',
@@ -270,29 +343,16 @@ function rebuildTrayMenu() {
       label: `Sync Offset (${lyricOffsetMs}ms)`,
       submenu: [
         {
-          label: 'Delay Lyrics +250ms',
-          click: () => {
-            store.set('lyricOffsetMs', Math.max(-4000, Math.min(4000, store.get('lyricOffsetMs') + 250)));
-            pushUiState();
-            rebuildTrayMenu();
-          },
+          label: 'Advance Lyrics 100 ms',
+          click: () => adjustSync(100),
         },
         {
-          label: 'Advance Lyrics -250ms',
-          click: () => {
-            store.set('lyricOffsetMs', Math.max(-4000, Math.min(4000, store.get('lyricOffsetMs') - 250)));
-            pushUiState();
-            rebuildTrayMenu();
-          },
+          label: 'Delay Lyrics 100 ms',
+          click: () => adjustSync(-100),
         },
-        {
-          label: 'Reset Sync Offset',
-          click: () => {
-            store.set('lyricOffsetMs', 0);
-            pushUiState();
-            rebuildTrayMenu();
-          },
-        },
+        { label: 'Advance Lyrics 500 ms', click: () => adjustSync(500) },
+        { label: 'Delay Lyrics 500 ms', click: () => adjustSync(-500) },
+        { label: 'Reset to 1,850 ms earlier', click: () => setSync(DEFAULT_ADVANCE) },
       ],
     },
     {
@@ -311,16 +371,78 @@ function rebuildTrayMenu() {
         app.quit();
       },
     },
-  ]);
+  ];
+  settingsActions = items;
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+  refreshPanel();
+}
 
-  tray.setContextMenu(menu);
+function refreshPanel() {
+  if (!settingsPanel || settingsPanel.isDestroyed()) return;
+  const describe = ({label, type, checked, submenu}) => ({
+    label, type, checked, children: submenu?.map(describe),
+  });
+  settingsPanel.webContents.send('settings:items', settingsActions.map(describe), store.get('zoom'));
+}
+
+function openPanel() {
+  if (!settingsPanel) {
+    const panel = settingsPanel = new BrowserWindow({
+      show: false, frame: false, skipTaskbar: true, resizable: false,
+      alwaysOnTop: true, backgroundColor: '#171922', icon: iconPath,
+      webPreferences: { partition: 'settings', preload: path.join(__dirname, 'settings-preload.js'), zoomFactor: 1 },
+    });
+    panel.setAlwaysOnTop(true, 'screen-saver');
+    panel.on('blur', () => panel.hide());
+    panel.on('closed', () => { settingsPanel = null; });
+    panel.webContents.on('did-finish-load', () => {
+      panel.webContents.setZoomFactor(1);
+      refreshPanel();
+      panel.show();
+    });
+    panel.loadFile(path.join(__dirname, 'renderer', 'settings.html'));
+  }
+  const point = screen.getCursorScreenPoint();
+  const area = screen.getDisplayNearestPoint(point).workArea;
+  const width = Math.min(218, area.width);
+  const height = Math.min(380, area.height - 12);
+  const x = Math.max(area.x, Math.min(point.x - width + 25, area.x + area.width - width));
+  const y = Math.max(area.y, Math.min(point.y + 12, area.y + area.height - height));
+  settingsPanel.setBounds({x, y, width, height});
+  if (!settingsPanel.webContents.isLoading()) {
+    refreshPanel();
+    settingsPanel.show();
+  }
+}
+
+function scaledBounds(bounds, base, zoom) {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.round(base.width * zoom);
+  const height = Math.round(base.height * zoom);
+  const x = Math.max(area.x, Math.min(bounds.x, area.x + area.width - width));
+  const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
+  return {x, y, width, height};
 }
 
 function updateZoom(delta) {
+  if (!Number.isFinite(delta)) return;
   const current = store.get('zoom');
   const next = Math.max(0.6, Math.min(2.4, Math.round((current + delta) * 10) / 10));
+  if (next === current) return;
+  const old = mainWindow.getBounds();
+  const base = store.get('unscaledSize');
+  const bounds = scaledBounds(old, base, next);
+  const area = screen.getDisplayMatching(old).workArea;
+  if (next > current && (bounds.width > area.width || bounds.height > area.height)) {
+    pushUiState({syncFeedback: 'Maximum size for this screen'});
+    return;
+  }
   store.set('zoom', next);
-  pushUiState();
+  mainWindow.setBounds(bounds);
+  mainWindow.webContents.setZoomFactor(next);
+  persistWindowBounds();
+  refreshPanel();
+  pushUiState({syncFeedback: 'Overlay size · ' + Math.round(next * 100) + '%'});
 }
 
 function setClickThrough(enabled) {
@@ -334,8 +456,10 @@ function toggleClickThrough() {
   setClickThrough(!store.get('clickThrough'));
 }
 
+let gearHovered = false;
 function applyClickThrough(enabled) {
   if (!mainWindow) return;
+  gearHovered = false;
   mainWindow.setIgnoreMouseEvents(enabled, { forward: true });
   mainWindow.setFocusable(!enabled);
 }
@@ -350,187 +474,38 @@ function registerShortcuts() {
     rebuildTrayMenu();
   });
   globalShortcut.register('CommandOrControl+Shift+I', () => toggleClickThrough());
-  globalShortcut.register('CommandOrControl+Shift+Right', () => {
-    store.set('lyricOffsetMs', Math.max(-4000, Math.min(4000, store.get('lyricOffsetMs') + 250)));
-    pushUiState();
-    rebuildTrayMenu();
-  });
-  globalShortcut.register('CommandOrControl+Shift+Left', () => {
-    store.set('lyricOffsetMs', Math.max(-4000, Math.min(4000, store.get('lyricOffsetMs') - 250)));
-    pushUiState();
-    rebuildTrayMenu();
-  });
+  globalShortcut.register('CommandOrControl+Shift+Right', () => adjustSync(100));
+  globalShortcut.register('CommandOrControl+Shift+Left', () => adjustSync(-100));
 }
 
-function randomString(length = 64) {
-  return crypto
-    .randomBytes(length)
-    .toString('base64')
-    .replace(/\+/g, '-')
-    .replace(/\//g, '_')
-    .replace(/=+$/, '')
-    .slice(0, length);
+function adjustSync(delta) {
+  setSync(Number(store.get('lyricOffsetMs')) + delta);
 }
 
-function base64url(buffer) {
-  return buffer.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function setSync(value) {
+  const ms = Math.max(-4000, Math.min(4000, Math.round(value)));
+  store.set('lyricOffsetMs', ms);
+  renderClock();
+  const amount = 'Lyric timing updated';
+  pushUiState({syncFeedback: amount + (Math.abs(ms) === 4000 ? ' · Limit reached' : '')});
+  rebuildTrayMenu();
 }
 
-function buildAuthUrl(clientId, challenge) {
-  const params = new URLSearchParams({
-    client_id: clientId,
-    response_type: 'code',
-    redirect_uri: REDIRECT_URI,
-    code_challenge_method: 'S256',
-    code_challenge: challenge,
-    scope: SCOPES.join(' '),
-  });
-  return `https://accounts.spotify.com/authorize?${params.toString()}`;
-}
-
-async function beginSpotifyLogin() {
-  const clientId = getSpotifyClientId();
-  if (!clientId) {
-    pushStatus('Set Spotify Client ID once in the overlay, then sign in from tray.');
+function syncToLine(trackId, timeMs) {
+  if (!clockSample || trackId !== currentTrackId || !Number.isFinite(timeMs)) return;
+  const { playback, at } = clockSample;
+  if (!playback.is_playing || !lyricResult.lines?.some(line => line.timeMs === timeMs)) {
+    pushUiState({syncFeedback: 'Play the song to match a line'});
     return;
   }
-
-  codeVerifier = randomString(64);
-  const challenge = base64url(crypto.createHash('sha256').update(codeVerifier).digest());
-
-  if (authServer) authServer.close();
-
-  authServer = http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://127.0.0.1:9753');
-    if (url.pathname !== '/callback') {
-      res.writeHead(404);
-      res.end();
-      return;
-    }
-
-    const code = url.searchParams.get('code');
-    if (!code) {
-      res.writeHead(400);
-      res.end('Missing authorization code.');
-      return;
-    }
-
-    try {
-      await exchangeCodeForToken(clientId, code);
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end('<h2>Spotify connected. You can close this tab.</h2>');
-      pushStatus('Spotify connected.');
-      startPlaybackPolling();
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'text/plain' });
-      res.end('Failed to authenticate.');
-      pushStatus(`Spotify auth failed: ${err.message}`);
-    } finally {
-      authServer.close();
-      authServer = null;
-    }
-  });
-
-  authServer.listen(9753, '127.0.0.1', async () => {
-    await openExternal(buildAuthUrl(clientId, challenge));
-    pushStatus('Waiting for Spotify authorization...');
-  });
-}
-
-async function exchangeCodeForToken(clientId, code) {
-  const body = new URLSearchParams({
-    client_id: clientId,
-    grant_type: 'authorization_code',
-    code,
-    redirect_uri: REDIRECT_URI,
-    code_verifier: codeVerifier,
-  });
-
-  const response = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-
-  if (!response.ok) throw new Error(`Token exchange failed (${response.status})`);
-
-  const token = await response.json();
-  spotifyToken = {
-    accessToken: token.access_token,
-    refreshToken: token.refresh_token,
-    expiresAt: Date.now() + token.expires_in * 1000 - 10_000,
-  };
-  saveSpotifyAuth();
-}
-
-async function ensureAccessToken() {
-  if (!spotifyToken.accessToken) return null;
-  if (Date.now() < spotifyToken.expiresAt) return spotifyToken.accessToken;
-  if (!spotifyToken.refreshToken) return null;
-
-  const clientId = getSpotifyClientId();
-  if (!clientId) {
-    clearSpotifyAuth();
-    throw new Error('Set Spotify Client ID to refresh your saved Spotify session.');
+  const position = playback.progress_ms + (performance.now() - at) * (playback.rate ?? 1);
+  // Use the timestamp the user actually tapped, even across a line transition.
+  const offset = timeMs - position;
+  if (Math.abs(offset) > 4000) {
+    pushUiState({syncFeedback: 'Tap the line when the vocals start'});
+    return;
   }
-  const body = new URLSearchParams({
-    client_id: clientId,
-    grant_type: 'refresh_token',
-    refresh_token: spotifyToken.refreshToken,
-  });
-
-  const response = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body,
-  });
-
-  if (!response.ok) {
-    clearSpotifyAuth();
-    throw new Error(`Token refresh failed (${response.status}). Please sign in again.`);
-  }
-
-  const token = await response.json();
-  spotifyToken.accessToken = token.access_token;
-  if (token.refresh_token) {
-    spotifyToken.refreshToken = token.refresh_token;
-  }
-  spotifyToken.expiresAt = Date.now() + token.expires_in * 1000 - 10_000;
-  saveSpotifyAuth();
-  return spotifyToken.accessToken;
-}
-
-async function spotifyApi(pathname) {
-  const token = await ensureAccessToken();
-  if (!token) return null;
-
-  const response = await fetch(`https://api.spotify.com/v1${pathname}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-
-  if (response.status === 204) return null;
-  if (!response.ok) throw new Error(`Spotify API ${response.status}`);
-  return response.json();
-}
-
-function parseLrc(lrcText) {
-  if (!lrcText) return [];
-  const lines = lrcText.split(/\r?\n/);
-  const parsed = [];
-
-  for (const line of lines) {
-    const match = line.match(/^\[(\d+):(\d{2})(?:\.(\d{2,3}))?\](.*)$/);
-    if (!match) continue;
-
-    const min = Number(match[1]);
-    const sec = Number(match[2]);
-    const fracRaw = match[3] || '0';
-    const frac = fracRaw.length === 2 ? Number(fracRaw) / 100 : Number(fracRaw) / 1000;
-    const text = match[4].trim();
-    if (text) parsed.push({ timeMs: (min * 60 + sec + frac) * 1000, text });
-  }
-
-  return parsed.sort((a, b) => a.timeMs - b.timeMs);
+  setSync(Math.ceil(offset));
 }
 
 function normalizeText(value) {
@@ -541,126 +516,6 @@ function normalizeText(value) {
     .trim();
 }
 
-function toDurationMs(value) {
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return value > 1000 ? value : value * 1000;
-  }
-  if (typeof value === 'string') {
-    const asNumber = Number(value);
-    if (!Number.isNaN(asNumber)) return asNumber > 1000 ? asNumber : asNumber * 1000;
-    const parts = value.split(':').map((x) => Number(x));
-    if (parts.length === 2 && parts.every((n) => Number.isFinite(n))) {
-      return (parts[0] * 60 + parts[1]) * 1000;
-    }
-  }
-  return null;
-}
-
-function scoreLyricCandidate(track, candidate) {
-  if (!candidate?.syncedLyrics) return -1;
-
-  let score = 0;
-  const trackName = normalizeText(track.name);
-  const artists = track.artists.map((a) => normalizeText(a.name));
-  const albumName = normalizeText(track.album?.name || '');
-  const candidateTrack = normalizeText(candidate.trackName || candidate.name || '');
-  const candidateArtist = normalizeText(candidate.artistName || candidate.artist || '');
-  const candidateAlbum = normalizeText(candidate.albumName || candidate.album || '');
-
-  if (!candidateTrack || !candidateArtist) return -1;
-
-  if (candidateTrack === trackName) {
-    score += 18;
-  } else if (candidateTrack.includes(trackName) || trackName.includes(candidateTrack)) {
-    score += 10;
-  } else {
-    score -= 12;
-  }
-
-  const artistMatchCount = artists.filter((a) => a && candidateArtist.includes(a)).length;
-  score += artistMatchCount * 8;
-
-  if (albumName && candidateAlbum) {
-    if (albumName === candidateAlbum) score += 10;
-    else if (albumName.includes(candidateAlbum) || candidateAlbum.includes(albumName)) score += 4;
-    else score -= 3;
-  }
-
-  const hasRemasterTag = /\b(remaster|remastered|live|acoustic|sped up|slowed|karaoke)\b/.test(trackName);
-  const candidateHasRemasterTag = /\b(remaster|remastered|live|acoustic|sped up|slowed|karaoke)\b/.test(
-    candidateTrack
-  );
-  if (hasRemasterTag !== candidateHasRemasterTag) {
-    score -= 6;
-  }
-
-  const candidateDurationMs = toDurationMs(candidate.duration || candidate.durationMs || candidate.length);
-  if (candidateDurationMs && track.duration_ms) {
-    const diff = Math.abs(candidateDurationMs - track.duration_ms);
-    if (diff < 750) score += 16;
-    else if (diff < 2000) score += 10;
-    else if (diff < 5000) score += 5;
-    else if (diff > 12000) score -= 15;
-  }
-
-  return score;
-}
-
-async function fetchLyrics(track) {
-  const key = `${track.id}:${track.name}:${track.artists[0].name}`;
-  if (lyricCache.has(key)) return lyricCache.get(key);
-
-  const params = new URLSearchParams({
-    track_name: track.name,
-    artist_name: track.artists.map((a) => a.name).join(', '),
-  });
-
-  const exactParams = new URLSearchParams({
-    track_name: track.name,
-    artist_name: track.artists.map((a) => a.name).join(', '),
-    album_name: track.album?.name || '',
-    duration: String(Math.round((track.duration_ms || 0) / 1000)),
-  });
-
-  try {
-    const exactResponse = await fetch(`https://lrclib.net/api/get?${exactParams.toString()}`);
-    if (exactResponse.ok) {
-      const exact = await exactResponse.json();
-      const parsed = parseLrc(exact?.syncedLyrics || '');
-      if (parsed.length) {
-        lyricCache.set(key, parsed);
-        return parsed;
-      }
-    }
-  } catch {
-    // Fall back to search endpoint below.
-  }
-
-  const response = await fetch(`https://lrclib.net/api/search?${params.toString()}`);
-  if (!response.ok) {
-    lyricCache.set(key, []);
-    return [];
-  }
-
-  const results = await response.json();
-  if (!Array.isArray(results) || results.length === 0) {
-    lyricCache.set(key, []);
-    return [];
-  }
-
-  const candidate = results
-    .filter((item) => item && item.syncedLyrics)
-    .sort((a, b) => scoreLyricCandidate(track, b) - scoreLyricCandidate(track, a))[0];
-  if (!candidate || scoreLyricCandidate(track, candidate) < 8) {
-    lyricCache.set(key, []);
-    return [];
-  }
-
-  const parsed = parseLrc(candidate.syncedLyrics || '');
-  lyricCache.set(key, parsed);
-  return parsed;
-}
-
 function getCurrentLyricIndex(lyrics, progressMs) {
   if (!lyrics.length) return -1;
   let index = -1;
@@ -669,6 +524,34 @@ function getCurrentLyricIndex(lyrics, progressMs) {
     else break;
   }
   return index;
+}
+
+function isInstrumentalCue(text) {
+  const normalized = normalizeText(text);
+  if (!normalized && String(text || '').includes(MUSIC_SYMBOL)) return true;
+
+  return (
+    normalized === 'instrumental' ||
+    normalized === 'interlude' ||
+    normalized === 'music' ||
+    normalized === 'musical interlude' ||
+    /\b(instrumental|interlude)\b/.test(normalized) ||
+    /^[♪♫🎵🎶\s]+$/u.test(String(text || '').trim())
+  );
+}
+
+function shouldShowGapMarker(previousTimeMs, nextTimeMs, progressMs) {
+  if (!Number.isFinite(previousTimeMs) || !Number.isFinite(nextTimeMs)) return false;
+
+  const gapMs = nextTimeMs - previousTimeMs;
+  if (gapMs < MIN_INSTRUMENTAL_GAP_MS) return false;
+
+  const elapsedIntoGap = progressMs - previousTimeMs;
+  const remainingGap = nextTimeMs - progressMs;
+
+  // Only show the icon well inside long gaps, never right after or before a lyric line.
+  const boundaryBufferMs = Math.max(MIN_BOUNDARY_BUFFER_MS, Math.min(1900, Math.floor(gapMs * 0.22)));
+  return elapsedIntoGap >= boundaryBufferMs && remainingGap >= boundaryBufferMs;
 }
 
 function buildDisplayedLines(lyrics, idx, progressMs) {
@@ -697,12 +580,17 @@ function buildDisplayedLines(lyrics, idx, progressMs) {
 
   const lineDurationMs = nextLyric ? Math.max(300, nextLyric.timeMs - currentLyric.timeMs) : 2500;
   const lineProgress = Math.max(0, Math.min(1, (progressMs - currentLyric.timeMs) / lineDurationMs));
+  const explicitInstrumental = isInstrumentalCue(currentLyric.text);
+  // Do not replace sustained vocals with a gap marker after just one second.
+  const longGapMarker = nextLyric && progressMs - currentLyric.timeMs >= 5000 &&
+    shouldShowGapMarker(currentLyric.timeMs, nextLyric.timeMs, progressMs);
+  const instrumental = explicitInstrumental || longGapMarker;
 
   return {
     prev: prevLyric ? prevLyric.text : '',
-    line: currentLyric.text,
+    line: instrumental ? MUSIC_SYMBOL : currentLyric.text,
     next: nextLyric ? nextLyric.text : '',
-    instrumental: false,
+    instrumental,
     lineProgress,
   };
 }
@@ -711,7 +599,6 @@ function pushStatus(message) {
   if (!mainWindow) return;
   mainWindow.webContents.send('state:update', {
     status: message,
-    needsClientId: !hasSpotifyClientId(),
     mode: store.get('mode'),
     opacity: store.get('opacity'),
     zoom: store.get('zoom'),
@@ -725,7 +612,6 @@ function pushStatus(message) {
 function pushUiState(extra = {}) {
   if (!mainWindow) return;
   mainWindow.webContents.send('state:update', {
-    needsClientId: !hasSpotifyClientId(),
     mode: store.get('mode'),
     opacity: store.get('opacity'),
     zoom: store.get('zoom'),
@@ -733,24 +619,67 @@ function pushUiState(extra = {}) {
     clickThrough: store.get('clickThrough'),
     autoHideWhenPaused: store.get('autoHideWhenPaused'),
     lyricOffsetMs: store.get('lyricOffsetMs'),
+    provider: store.get('provider'),
     ...extra,
   });
 }
 
-async function pollPlayback() {
+// Schedule boundaries locally between player samples. Each new sample replaces
+// the pending deadline, including after a seek, pause or track change.
+function renderClock() {
+    clearTimeout(lineTimer);
+    if (!clockSample) return;
+    const {playback, at} = clockSample;
+    const track = playback.item;
+    const elapsed = performance.now() - at;
+    const currentLyrics = lyricResult.lines || [];
+    const syncOffsetMs = store.get('lyricOffsetMs');
+    const rate = playback.is_playing ? (playback.rate ?? 1) : 0;
+    const rawProgressMs = (playback.progress_ms || 0) + elapsed * rate + syncOffsetMs;
+    const trackDurationMs = track.duration_ms || rawProgressMs;
+    const progressMs = Math.max(0, Math.min(trackDurationMs, rawProgressMs));
+    const idx = getCurrentLyricIndex(currentLyrics, progressMs);
+    const displayed = buildDisplayedLines(currentLyrics, idx, progressMs);
+    displayed.cue = currentLyrics[idx]?.timeMs;
+    displayed.nextCue = currentLyrics[idx + 1]?.timeMs;
+
+    pushUiState({
+      playing: playback.is_playing,
+      status: lyricStatus(track),
+      plain: lyricResult.text || '',
+      track: {
+        id: track.id,
+        name: track.name,
+        artist: track.artists.map((a) => a.name).join(', '),
+      },
+      current: displayed,
+    });
+    const next = currentLyrics[idx + 1];
+    if (rate > 0 && next && elapsed < 2500 && (!track.duration_ms || next.timeMs <= track.duration_ms)) {
+      const delay = (next.timeMs - rawProgressMs) / rate;
+      if (delay > 0 && delay < 2500) lineTimer = setTimeout(renderClock, Math.ceil(delay));
+    }
+}
+
+async function pollPlayback(version) {
+  const apple = store.get('provider') === 'apple';
   try {
-    const playback = await spotifyApi('/me/player/currently-playing');
+    const provider = apple ? 'apple' : 'spotify';
+    const playback = media.playback(await media.request(provider, 'read'), provider);
+    if (generation !== version || Date.now() < warningUntil) return;
     if (!playback || !playback.item) {
+      if (currentTrackId) resetLyrics();
+      if (hiddenByPause) mainWindow.showInactive();
       hiddenByPause = false;
-      pushUiState({ status: 'Open Spotify and play a song.', current: null });
+      pushUiState({ status: apple ? 'Play in Apple Music or select Spotify in settings.' : 'Open Spotify and play a song.', current: null, playing: false });
       return;
     }
 
-    if (!playback.is_playing && store.get('autoHideWhenPaused')) {
-      if (mainWindow?.isVisible()) {
-        mainWindow.hide();
-        hiddenByPause = true;
-      }
+    if (playback.is_playing) keepVisible = false;
+    if (!keepVisible && !playback.is_playing && store.get('autoHideWhenPaused')) {
+      stopClock();
+      if (mainWindow?.isVisible()) mainWindow.hide();
+      hiddenByPause = true;
       pushUiState({ status: 'Paused. Overlay hidden until playback resumes.' });
       return;
     }
@@ -762,61 +691,77 @@ async function pollPlayback() {
 
     const track = playback.item;
     if (!track.id) {
+      stopClock();
       pushUiState({ status: 'No track metadata found.', current: null });
       return;
     }
 
     if (track.id !== currentTrackId) {
+      resetLyrics();
       currentTrackId = track.id;
-      currentLyrics = await fetchLyrics(track);
+      loadLyrics(track);
+    } else if (Date.now() >= retryAt) {
+      loadLyrics(track);
     }
-
-    const syncOffsetMs = store.get('lyricOffsetMs');
-    const rawProgressMs = (playback.progress_ms || 0) + syncOffsetMs;
-    const trackDurationMs = track.duration_ms || rawProgressMs;
-    const progressMs = Math.max(0, Math.min(trackDurationMs, rawProgressMs));
-    const idx = getCurrentLyricIndex(currentLyrics, progressMs);
-    const displayed = buildDisplayedLines(currentLyrics, idx, progressMs);
-
-    pushUiState({
-      status: currentLyrics.length
-        ? `${track.name} - ${track.artists.map((a) => a.name).join(', ')}${syncOffsetMs ? ` (sync ${syncOffsetMs}ms)` : ''}`
-        : `No synced lyrics found for ${track.name}`,
-      track: {
-        id: track.id,
-        name: track.name,
-        artist: track.artists.map((a) => a.name).join(', '),
-      },
-      current: displayed,
-    });
+    const now = performance.now();
+    clockSample = { playback: stabilize(playback, clockSample, now), at: now };
+    renderClock();
   } catch (err) {
-    pushUiState({ status: `Error: ${err.message}` });
+    if (generation !== version) return;
+    stopClock();
+    pushUiState({ current: null, status: `Error: ${err.message}` });
   }
 }
 
 function startPlaybackPolling() {
   if (playbackTimer) clearInterval(playbackTimer);
-  pollPlayback();
-  playbackTimer = setInterval(pollPlayback, 350);
+  const version = ++generation;
+  let busy = false;
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    try { await pollPlayback(version); } finally { busy = false; }
+  }
+  tick();
+  playbackTimer = setInterval(tick, store.get('provider') === 'apple' ? 200 : 350);
 }
 
 app.whenReady().then(() => {
   const existingOffset = Number(store.get('lyricOffsetMs')) || 0;
-  if (Math.abs(existingOffset) > 1000) {
-    store.set('lyricOffsetMs', 0);
+  if (!Number.isFinite(existingOffset) || Math.abs(existingOffset) > 4000) {
+    store.set('lyricOffsetMs', DEFAULT_ADVANCE);
   }
   createWindow();
   createTray();
   registerShortcuts();
-  const restored = restoreSpotifyAuth();
-  if (!hasSpotifyClientId()) {
-    pushStatus('Paste Spotify Client ID in overlay setup, then sign in from tray.');
-  } else if (restored) {
-    pushStatus('Restored Spotify session.');
-    startPlaybackPolling();
-  } else {
-    pushStatus('Sign in from tray menu to start lyrics overlay.');
-  }
+  ipcMain.on('overlay:gear-hover', (event, hovered) => {
+    if (event.sender !== mainWindow.webContents || typeof hovered !== 'boolean') return;
+    if (!store.get('clickThrough') || gearHovered === hovered) return;
+    gearHovered = hovered;
+    mainWindow.setIgnoreMouseEvents(!hovered, { forward: true });
+  });
+  ipcMain.on('overlay:sync-line', (event, id, cue) => {
+    if (event.sender === mainWindow.webContents) syncToLine(id, cue);
+  });
+  ipcMain.handle('overlay:settings', (event) => {
+    if (event.sender !== mainWindow.webContents) return;
+    openPanel();
+  });
+  ipcMain.on('settings:fit', (event, height) => {
+    if (event.sender !== settingsPanel?.webContents || !Number.isInteger(height)) return;
+    const bounds = settingsPanel.getBounds();
+    const limit = screen.getDisplayMatching(bounds).workArea.height - 12;
+    const next = Math.min(380, limit, Math.max(80, height));
+    if (Math.abs(next - bounds.height) > 1) settingsPanel.setBounds({...bounds, height: next});
+  });
+  ipcMain.on('settings:choose', (event, index, child) => {
+    if (event.sender !== settingsPanel?.webContents || !Number.isInteger(index)) return;
+    const item = settingsActions[index];
+    const action = child === null ? item : Number.isInteger(child) && item?.submenu?.[child];
+    if (typeof action?.click === 'function') action.click();
+  });
+  ipcMain.handle('music:control', (_, action) => control(action));
+  startPlaybackPolling();
 
   ipcMain.handle('overlay:set-mode', (_, mode) => {
     if (mode !== 'focus' && mode !== 'context') return;
@@ -831,19 +776,6 @@ app.whenReady().then(() => {
     if (!mainWindow) return;
     mainWindow.hide();
   });
-  ipcMain.handle('overlay:set-client-id', (_, clientId) => {
-    const clean = setSpotifyClientId(clientId);
-    clearSpotifyAuth();
-    pushUiState({
-      status: clean
-        ? 'Spotify Client ID saved. Use tray -> Sign In to Spotify.'
-        : 'Spotify Client ID cleared.',
-    });
-    return { ok: Boolean(clean) };
-  });
-  ipcMain.handle('overlay:open-spotify-dashboard', async () => {
-    await openExternal('https://developer.spotify.com/dashboard');
-  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -851,7 +783,9 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  settingsPanel?.destroy();
+  stopClock();
+  media.stop();
   globalShortcut.unregisterAll();
-  if (authServer) authServer.close();
   if (playbackTimer) clearInterval(playbackTimer);
 });

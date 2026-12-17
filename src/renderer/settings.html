@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Overlay settings</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#242424; color:#fafafa; font:13px 'Segoe UI',sans-serif; user-select:none }
+main { height:100vh; overflow:auto; padding:4px; scrollbar-width:thin }
+button { cursor:pointer; color:inherit; font:inherit; background:none; border:0; display:flex; align-items:center; width:100%; height:22px; padding:0 8px 0 22px; border-radius:3px; text-align:left; white-space:nowrap; position:relative }
+button:hover, button:focus-visible { background:#424242; outline:0 }
+button:active { background:#515151 }
+button[aria-pressed=true]::before { content:'✓'; position:absolute; left:5px }
+button.more::after { content:'›'; margin-left:auto; font-size:17px }
+button.back { font-weight:600; padding-left:6px }
+hr { border:0; border-top:1px solid #ffffff29; margin:4px 6px }
+</style>
+</head>
+<body><main></main><script src="settings.js"></script></body>
+</html>

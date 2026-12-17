@@ -1,42 +1,43 @@
 {
-  "name": "spotify-floating-lyrics-overlay",
-  "version": "1.0.0",
-  "description": "Transparent floating Spotify lyrics overlay for Windows",
+  "name": "trylic",
+  "productName": "Trylic",
+  "version": "2.0.0",
+  "author": "ava0002",
+  "private": true,
+  "description": "Floating synced lyrics for Apple Music and Spotify on Windows",
+  "repository": "github:ava0002/Trylic",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis",
-    "dist:portable": "electron-builder --win portable",
-    "package:win": "electron-packager . Spotify-Floating-Lyrics --platform=win32 --arch=x64 --out=release --overwrite"
+    "test": "node --test",
+    "dist": "electron-builder --win nsis --x64 --publish never"
   },
   "dependencies": {
-    "electron-store": "^10.1.0",
-    "open": "^10.1.2"
+    "electron-store": "10.1.0"
   },
   "devDependencies": {
-    "electron": "^37.2.0",
-    "electron-builder": "^26.0.12",
-    "electron-packager": "^17.1.2"
+    "electron": "45.8.1",
+    "electron-builder": "^26.0.12"
   },
   "build": {
-    "appId": "com.jayas.spotifyfloatinglyrics",
-    "productName": "Spotify Floating Lyrics",
+    "appId": "io.github.ava0002.trylic",
     "files": [
       "src/**/*",
       "package.json"
     ],
     "win": {
-      "target": [
-        "nsis",
-        "portable"
-      ],
-      "artifactName": "Spotify-Floating-Lyrics-${version}-${arch}.${ext}"
+      "icon": "src/wave.ico",
+      "artifactName": "Trylic-Setup-x64.exe"
     },
     "nsis": {
       "oneClick": true,
-      "allowToChangeInstallationDirectory": false,
+      "perMachine": false,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "runAfterFinish": true
+    },
+    "toolsets": {
+      "winCodeSign": "1.1.0"
     }
   }
 }

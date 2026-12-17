@@ -3,23 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Spotify Floating Lyrics</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+    <title>Trylic</title>
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
     <main id="overlay" class="mode-context">
       <section class="glass">
-        <p id="status" class="status">Sign in from tray menu to start lyrics overlay.</p>
-        <div id="setupCard" class="setup-card hidden">
-          <p class="setup-title">Spotify setup (one-time)</p>
-          <p class="setup-text">Paste your Spotify Client ID, then use tray -> Sign In to Spotify.</p>
-          <div class="setup-row">
-            <input id="clientIdInput" class="setup-input" type="text" placeholder="Spotify Client ID" />
-            <button id="saveClientIdBtn" class="setup-btn" type="button">Save</button>
-          </div>
-          <button id="dashboardBtn" class="setup-link" type="button">Open Spotify Dashboard</button>
-        </div>
-        <div id="focusLine" class="line focus"></div>
+        <header><p id="status" class="status">Connecting to your music…</p>
+          <button data-action="previous" title="Previous">⏮</button>
+          <button data-action="toggle" title="Play">▶</button>
+          <button data-action="next" title="Next">⏭</button>
+          <button id="settings" title="Overlay settings" aria-label="Overlay settings" aria-haspopup="menu">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="19.56,9.40 22.54,10.14 22.54,13.86 19.56,14.60 19.19,15.51 20.76,18.14 18.14,20.76 15.51,19.19 14.60,19.56 13.86,22.54 10.14,22.54 9.40,19.56 8.49,19.19 5.86,20.76 3.24,18.14 4.81,15.51 4.44,14.60 1.46,13.86 1.46,10.14 4.44,9.40 4.81,8.49 3.24,5.86 5.86,3.24 8.49,4.81 9.40,4.44 10.14,1.46 13.86,1.46 14.60,4.44 15.51,4.81 18.14,3.24 20.76,5.86 19.19,8.49"/>
+              <circle cx="12" cy="12" r="3.4"/>
+            </svg>
+          </button>
+        </header>
+        <div id="plain" hidden tabindex="0" aria-label="Unsynced lyrics"></div>
+        <div id="focusLine"  class="line focus"></div>
         <div id="contextLines" class="context-wrap">
           <p id="prevLine" class="line prev"></p>
           <p id="currentLine" class="line current"></p>

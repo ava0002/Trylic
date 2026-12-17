@@ -4,49 +4,85 @@ const prevEl = document.getElementById('prevLine');
 const currentEl = document.getElementById('currentLine');
 const nextEl = document.getElementById('nextLine');
 const focusEl = document.getElementById('focusLine');
-const setupCard = document.getElementById('setupCard');
-const clientIdInput = document.getElementById('clientIdInput');
-const saveClientIdBtn = document.getElementById('saveClientIdBtn');
-const dashboardBtn = document.getElementById('dashboardBtn');
 
+const gear = document.getElementById('settings');
+let clickThrough = false;
+let overGear = false;
+
+// Windows forwards mouse movement even while the overlay ignores clicks.
+function updateGearHover(inside) {
+  if (inside === overGear) return;
+  overGear = inside;
+  window.overlayApi.gearHover(inside);
+}
+window.addEventListener('mousemove', event => {
+  if (clickThrough) updateGearHover(gear.contains(event.target));
+});
+document.addEventListener('mouseleave', () => updateGearHover(false));
+gear.addEventListener('click', event => {
+  event.stopPropagation();
+  window.overlayApi.openSettings();
+});
+
+const toggle = document.querySelector('[data-action="toggle"]');
+document.querySelectorAll('button[data-action]').forEach(button => {
+  button.addEventListener('click', event => {
+    event.stopPropagation();
+    window.overlayApi.control(button.dataset.action);
+  });
+});
 let lastCurrentLine = '';
 let lastInstrumental = false;
 let tapCount = 0;
 let tapTimer = null;
 
 function swapLine(target, text) {
-  if ((target.dataset.raw || '') === text) return false;
+  if (target.dataset.requested === text) return false;
+  target.dataset.requested = text;
 
-  if (target._swapTimer) clearTimeout(target._swapTimer);
-  target.animate(
-    [
-      { opacity: 1, transform: 'translateY(0px) scale(1)' },
-      { opacity: 0, transform: 'translateY(-8px) scale(0.985)' },
-    ],
-    { duration: 140, easing: 'cubic-bezier(0.4, 0, 1, 1)', fill: 'forwards' }
-  );
-
-  target._swapTimer = setTimeout(() => {
-    target.dataset.raw = text;
-    target.textContent = text;
-    target.animate(
+  target._transition?.cancel();
+  const words = document.createElement('span');
+  words.textContent = text;
+  if (text && target !== prevEl) {
+    words.className = 'sync-words';
+    words.title = 'Click when you hear this line to sync lyrics';
+    words.addEventListener('pointerdown', event => {
+      if (event.button === 0 && Number.isFinite(target.cue)) {
+        window.overlayApi.syncLine(target.trackId, target.cue);
+      }
+    });
+    words.addEventListener('click', event => event.stopPropagation());
+  }
+  target.replaceChildren(words);
+  if (text && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const active = target === currentEl || target === focusEl;
+    target._transition = target.animate(
       [
-        { opacity: 0, transform: 'translateY(10px) scale(0.985)' },
-        { opacity: 1, transform: 'translateY(0px) scale(1)' },
+        { opacity: active ? 0.72 : 0.28, transform: 'translateY(12px) scale(0.975)' },
+        { opacity: 1, transform: 'translateY(0) scale(1)' }
       ],
-      { duration: 240, easing: 'cubic-bezier(0.16, 1, 0.3, 1)', fill: 'forwards' }
+      { duration: active ? 300 : 340, easing: 'cubic-bezier(0.2, 0.75, 0.25, 1)' }
     );
-  }, 125);
-
+  }
   return true;
 }
 
+let feedbackTimer;
+let latestStatus = statusEl.textContent;
 window.overlayApi.onStateUpdate((state) => {
+  if (typeof state.clickThrough === 'boolean' && clickThrough !== state.clickThrough) {
+    clickThrough = state.clickThrough;
+    updateGearHover(clickThrough && gear.matches(':hover'));
+  }
+  if (state.provider) {
+    overlay.dataset.provider = state.provider;
+  }
+  if ('playing' in state) {
+    toggle.textContent = state.playing ? 'Ⅱ' : '▶';
+    toggle.title = state.playing ? 'Pause' : 'Play';
+  }
   if (typeof state.opacity === 'number') {
     document.documentElement.style.setProperty('--overlay-opacity', String(state.opacity));
-  }
-  if (typeof state.zoom === 'number') {
-    document.documentElement.style.setProperty('--font-scale', String(state.zoom));
   }
   if (state.theme) {
     overlay.dataset.theme = state.theme;
@@ -56,13 +92,36 @@ window.overlayApi.onStateUpdate((state) => {
     overlay.classList.toggle('mode-context', state.mode === 'context');
   }
   if (state.status) {
-    statusEl.textContent = state.status;
+    latestStatus = state.status;
+    if (!feedbackTimer) statusEl.textContent = latestStatus;
   }
-  if (typeof state.needsClientId === 'boolean') {
-    setupCard.classList.toggle('hidden', !state.needsClientId);
+  if (state.syncFeedback) {
+    clearTimeout(feedbackTimer);
+    statusEl.textContent = state.syncFeedback;
+    statusEl.classList.add('sync-feedback');
+    feedbackTimer = setTimeout(() => {
+      feedbackTimer = null;
+      statusEl.classList.remove('sync-feedback');
+      statusEl.textContent = latestStatus;
+    }, 1800);
+  }
+
+  if ('plain' in state || state.current === null) {
+    const plain = document.getElementById('plain');
+    const text = state.plain || '';
+    if (plain.textContent !== text) {
+      plain.textContent = text;
+      plain.scrollTop = 0;
+    }
+    plain.hidden = !text;
+    overlay.classList.toggle('unsynced', Boolean(text));
   }
 
   if (state.current) {
+    for (const target of [currentEl, focusEl, nextEl]) {
+      target.trackId = state.track?.id;
+      target.cue = target === nextEl ? state.current.nextCue : state.current.cue;
+    }
     const activeLine = state.current.line || '';
     const isInstrumental = Boolean(state.current.instrumental);
 
@@ -78,7 +137,7 @@ window.overlayApi.onStateUpdate((state) => {
     return;
   }
 
-  if (lastCurrentLine || lastInstrumental) {
+  if (state.current === null) {
     overlay.classList.remove('instrumental');
     swapLine(prevEl, '');
     swapLine(currentEl, '');
@@ -90,29 +149,12 @@ window.overlayApi.onStateUpdate((state) => {
   }
 });
 
-saveClientIdBtn.addEventListener('click', async () => {
-  const value = clientIdInput.value.trim();
-  if (!value) return;
-  await window.overlayApi.setClientId(value);
-  clientIdInput.value = '';
-});
-
-dashboardBtn.addEventListener('click', async () => {
-  await window.overlayApi.openSpotifyDashboard();
-});
-
 window.addEventListener('keydown', async (event) => {
   if (event.ctrlKey && event.shiftKey && event.key.toLowerCase() === 'm') {
     const nextMode = overlay.classList.contains('mode-focus') ? 'context' : 'focus';
     await window.overlayApi.setMode(nextMode);
   }
 
-  if (event.ctrlKey && event.shiftKey && event.key === 'ArrowUp') {
-    await window.overlayApi.updateZoom(0.1);
-  }
-  if (event.ctrlKey && event.shiftKey && event.key === 'ArrowDown') {
-    await window.overlayApi.updateZoom(-0.1);
-  }
 });
 
 overlay.addEventListener('click', () => {
