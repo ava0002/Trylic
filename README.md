@@ -38,7 +38,17 @@ Built for 64-bit Windows 10 and 11 on Intel or AMD processors. The installer is 
 
 **No song showing?** Check the selected player and play locally on this PC. Trylic reads Windows media sessions. Browser tabs, phone playback and remote Spotify Connect devices are unsupported. Windows PowerShell and media session access must be available. On managed computers, local policies may restrict them.
 
-**Lyrics missing or late?** Timed lyrics vary by recording. Trylic looks up matches through [LRCLIB](https://lrclib.net/) and [LRC Mux](https://lrcmux.dev/). When only plain lyrics are available you can scroll them. Disable click-through to scroll or tap a line. Some songs have no match.
+**Lyrics missing or late?** Timed lyrics vary by recording. Trylic checks [LRCLIB](https://lrclib.net/) first. If an exact match fails, it searches alternate releases and tries several formats.
+
+| Source | Role |
+| --- | --- |
+| LRCLIB | Community LRC timestamps and album-specific matches |
+| [LRC Mux](https://lrcmux.dev/) | Aggregated timed lyrics across multiple catalogs |
+| [Better Lyrics](https://docs.betterlyrics.org/) | Cached TTML timing, including lines built from individual words |
+| QQ Music via Better Lyrics | QRC timing from a separate music catalog |
+| [lyrics.ovh](https://github.com/NTag/lyrics.ovh) | Plain text when no usable timestamps are available |
+
+Better Lyrics and QQ Music share a gateway. Their availability is linked, and catalog coverage can overlap. No API keys are required. When only plain lyrics are available you can scroll them. Disable click-through to scroll or tap a line. Some songs have no match.
 
 **Window disappeared?** Click the waveform icon under Windows hidden icons, or launch Trylic again. If auto-hide is enabled the window can disappear when music pauses.
 

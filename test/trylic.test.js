@@ -36,3 +36,33 @@ test('recover after a service outage and prefer timed lyrics', async t => {
   mock.mock.mockImplementation(async url => Response.json(url.includes('lrcmux') ? {...row, syncedLyrics:'[00:01.00]a line'} : row));
   assert.equal((await query()).kind, 'synced');
 });
+
+test('Golden Brown ignores a mislabeled Stephanie result and tries another release', async t => {
+  const song = {name:'Golden Brown',artists:[{name:'The Stranglers'}],album:{name:'La Folie'},duration_ms:207000};
+  const bad = {trackName:song.name,artistName:'The Stranglers',albumName:'La Folie',
+    duration:207,syncedLyrics:'[00:03.00]Stephanie',plainLyrics:'Stephanie'};
+  t.mock.method(global,'fetch',async url => {
+    if (url.includes('lrclib.net/api/get')) return Response.json(bad);
+    if (url.includes('lrclib.net/api/search')) return Response.json([bad,{...bad,albumName:'Collection',syncedLyrics:'[00:21.00]Golden Brown'}]);
+    return new Response(null,{status:404});
+  });
+  const run=()=>lookup(song,new AbortController().signal);
+  assert.equal((await run()).lines[0].text,'Golden Brown');
+  assert.equal((await run()).lines[0].timeMs,21000);
+});
+
+test('unrelated timed and plain text cannot be cached as a match', async t => {
+  const song={...sample.item,name:'Skyline'};
+  const bad={trackName:song.name,artistName:'Echo',duration:180,plainLyrics:'a different transcript '.repeat(8),
+    syncedLyrics:'[00:01.00][00:02.00][00:03.00][00:04.00][00:05.00]wrong recording'};
+  t.mock.method(global,'fetch',async url=>url.includes('lrclib.net')?Response.json(bad):new Response(null,{status:404}));
+  assert.equal((await lookup(song,new AbortController().signal)).kind,'missing');
+});
+
+test('TTML word spans and QQ word timestamps become clean lines', () => {
+  const {parseTtml,parseQQ}=require('../src/lyrics');
+  assert.deepEqual(parseTtml('<p begin="00:12.35"><span>A</span> &amp; B</p>'),[{timeMs:12350,text:'A & B'}]);
+  assert.deepEqual(parseQQ('[ti:City Lights]\n[ar:Echo]\n[2000,800]City(2000,200) Lights(2200,600)',sample.item),
+    [{timeMs:2000,text:'City Lights'}]);
+  assert.deepEqual(parseQQ('[ti:Different]\n[2000,800]Wrong',sample.item),[]);
+});
