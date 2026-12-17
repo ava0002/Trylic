@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('overlayApi', {
   syncLine: (id, cue) => ipcRenderer.send('overlay:sync-line', id, cue),
-  gearHover: hovered => ipcRenderer.send('overlay:gear-hover', hovered),
+  controlHover: hovered => ipcRenderer.send('overlay:control-hover', hovered),
   openSettings: () => ipcRenderer.invoke('overlay:settings'),
   control: action => ipcRenderer.invoke('music:control', action),
   onStateUpdate: (handler) => {

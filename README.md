@@ -23,7 +23,7 @@ Built for 64-bit Windows 10 and 11 on Intel or AMD processors. The installer is 
 
 - Show just the active line or include the previous and next lines. Choose from four themes and adjust opacity and scale.
 - Skip, pause or resume from the header when the player supports those controls.
-- Turn on click-through to work underneath the lyrics. The gear stays clickable.
+- Turn on click-through to work underneath the lyrics. Previous, play/pause, next and the settings gear stay clickable.
 - Click a lyric as the singer starts it to adjust timing. This changes the saved offset for all songs. **Sync Offset** offers 100 ms and 500 ms steps. The default is 1,850 ms early, tuned for my setup.
 - Click outside settings to dismiss the menu. The back arrow returns to the main list.
 

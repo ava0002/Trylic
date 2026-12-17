@@ -6,19 +6,20 @@ const nextEl = document.getElementById('nextLine');
 const focusEl = document.getElementById('focusLine');
 
 const gear = document.getElementById('settings');
+const controls = [...document.querySelectorAll('header button')];
 let clickThrough = false;
-let overGear = false;
+let overControl = false;
 
 // Windows forwards mouse movement even while the overlay ignores clicks.
-function updateGearHover(inside) {
-  if (inside === overGear) return;
-  overGear = inside;
-  window.overlayApi.gearHover(inside);
+function updateControlHover(inside) {
+  if (inside === overControl) return;
+  overControl = inside;
+  window.overlayApi.controlHover(inside);
 }
 window.addEventListener('mousemove', event => {
-  if (clickThrough) updateGearHover(gear.contains(event.target));
+  if (clickThrough) updateControlHover(controls.some(button => button.contains(event.target)));
 });
-document.addEventListener('mouseleave', () => updateGearHover(false));
+document.addEventListener('mouseleave', () => updateControlHover(false));
 gear.addEventListener('click', event => {
   event.stopPropagation();
   window.overlayApi.openSettings();
@@ -72,7 +73,7 @@ let latestStatus = statusEl.textContent;
 window.overlayApi.onStateUpdate((state) => {
   if (typeof state.clickThrough === 'boolean' && clickThrough !== state.clickThrough) {
     clickThrough = state.clickThrough;
-    updateGearHover(clickThrough && gear.matches(':hover'));
+    updateControlHover(clickThrough && controls.some(button => button.matches(':hover')));
   }
   if (state.provider) {
     overlay.dataset.provider = state.provider;

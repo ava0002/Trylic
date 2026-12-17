@@ -456,10 +456,10 @@ function toggleClickThrough() {
   setClickThrough(!store.get('clickThrough'));
 }
 
-let gearHovered = false;
+let controlHovered = false;
 function applyClickThrough(enabled) {
   if (!mainWindow) return;
-  gearHovered = false;
+  controlHovered = false;
   mainWindow.setIgnoreMouseEvents(enabled, { forward: true });
   mainWindow.setFocusable(!enabled);
 }
@@ -734,10 +734,10 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   registerShortcuts();
-  ipcMain.on('overlay:gear-hover', (event, hovered) => {
+  ipcMain.on('overlay:control-hover', (event, hovered) => {
     if (event.sender !== mainWindow.webContents || typeof hovered !== 'boolean') return;
-    if (!store.get('clickThrough') || gearHovered === hovered) return;
-    gearHovered = hovered;
+    if (!store.get('clickThrough') || controlHovered === hovered) return;
+    controlHovered = hovered;
     mainWindow.setIgnoreMouseEvents(!hovered, { forward: true });
   });
   ipcMain.on('overlay:sync-line', (event, id, cue) => {
